@@ -81,17 +81,30 @@ let lastAuthLevel: "ok" | "warning" | "error" = "warning";
 let lastBehaviour = "normal skill discovery";
 let warnedThisSession = false;
 let typesafeClient: unknown;
+let typesafeModulePromise: Promise<TypeSafeModule | undefined> | undefined;
+let typesafeLoadFailure: string | undefined;
 
-function loadTypeSafe(): TypeSafeModule | undefined {
-	const req = typeof require === "function" ? require : undefined;
-	if (!req) return undefined;
-	try {
-		const mod = req("pi-typesafe") as Partial<TypeSafeModule>;
-		if (!mod.ask || !mod.createTypeSafe || !mod.noul || !mod.authState || !mod.describeAuth) return undefined;
-		return mod as TypeSafeModule;
-	} catch {
-		return undefined;
+async function loadTypeSafe(): Promise<TypeSafeModule | undefined> {
+	if (!typesafeModulePromise) {
+		typesafeModulePromise = importEsm("pi-typesafe")
+			.then((mod: Partial<TypeSafeModule>) => {
+				if (!mod.ask || !mod.createTypeSafe || !mod.noul || !mod.authState || !mod.describeAuth) {
+					typesafeLoadFailure = "pi-typesafe loaded, but its API is not compatible with Skill Router";
+					return undefined;
+				}
+				typesafeLoadFailure = undefined;
+				return mod as TypeSafeModule;
+			})
+			.catch((error: unknown) => {
+				typesafeLoadFailure = error instanceof Error ? error.message : String(error);
+				return undefined;
+			});
 	}
+	return typesafeModulePromise;
+}
+
+function importEsm(specifier: string): Promise<any> {
+	return import(specifier);
 }
 
 function normaliseMode(value: string | undefined): Mode | undefined {
@@ -110,14 +123,14 @@ function normaliseConfig(value: any): SkillRouterConfig | undefined {
 	return { backend: "jev", mode, fallback, maxSkillsPerTurn };
 }
 
-function restoreFromBranch(ctx: ExtensionContextLike) {
+async function restoreFromBranch(ctx: ExtensionContextLike) {
 	let restored: SkillRouterConfig | undefined;
 	for (const entry of ctx.sessionManager.getBranch() as Array<any>) {
 		if (entry?.type === "custom" && entry.customType === STATE_TYPE && entry.data) restored = normaliseConfig(entry.data) ?? restored;
 	}
 	config = restored ?? { ...DEFAULT_CONFIG };
 	lastSelected = [];
-	updateAuthStatus(ctx, false);
+	await updateAuthStatus(ctx, false);
 	updateStatus(ctx);
 }
 
@@ -125,13 +138,13 @@ function persist(pi: ExtensionAPI) {
 	pi.appendEntry<SkillRouterConfig>(STATE_TYPE, config);
 }
 
-function updateAuthStatus(ctx: ExtensionContextLike, notify: boolean) {
-	const mod = loadTypeSafe();
+async function updateAuthStatus(ctx: ExtensionContextLike, notify: boolean) {
+	const mod = await loadTypeSafe();
 	if (!mod) {
 		lastAuthLevel = "error";
-		lastAuthText = "pi-typesafe is not installed or cannot be loaded";
+		lastAuthText = typesafeLoadFailure ? `cannot load pi-typesafe API: ${typesafeLoadFailure}` : "cannot load pi-typesafe API";
 		if (notify && !warnedThisSession && ctx.hasUI) {
-			ctx.ui.notify("Skill Router: pi-typesafe is unavailable; using normal skill discovery.", "warning");
+			ctx.ui.notify(`Skill Router: cannot load the pi-typesafe API from this extension context; using normal skill discovery. ${lastAuthText}`, "warning");
 			warnedThisSession = true;
 		}
 		return;
@@ -141,7 +154,7 @@ function updateAuthStatus(ctx: ExtensionContextLike, notify: boolean) {
 	lastAuthLevel = report.level;
 	lastAuthText = report.text;
 	if ((!state.usable || report.level === "error") && notify && !warnedThisSession && ctx.hasUI) {
-		ctx.ui.notify("Skill Router: TypeSafe is not configured; using normal skill discovery. Run /typesafe login.", "warning");
+		ctx.ui.notify(`Skill Router: TypeSafe is not configured; using normal skill discovery. Fix: run /typesafe login with a TypeSafe API key, then /skill-router status. ${report.text}`, "warning");
 		warnedThisSession = true;
 	}
 }
@@ -182,22 +195,13 @@ function fallbackSkills(event: BeforeAgentStartEvent, originalSkills: SkillLike[
 	}
 }
 
-function candidateSkills(skills: SkillLike[], prompt: string): SkillLike[] {
-	const terms = new Set(prompt.toLowerCase().match(/[a-z0-9][a-z0-9_-]{2,}/g) ?? []);
-	const scored = skills.map((skill) => {
-		const text = `${skill.name} ${skill.description ?? ""}`.toLowerCase();
-		let score = 0;
-		for (const term of terms) if (text.includes(term)) score += 1;
-		return { skill, score };
-	});
-	return scored
-		.sort((a, b) => b.score - a.score || a.skill.name.localeCompare(b.skill.name))
-		.slice(0, MAX_CANDIDATES)
-		.map((item) => item.skill);
+function candidateSkills(skills: SkillLike[]): SkillLike[] {
+	return skills.slice(0, MAX_CANDIDATES);
 }
 
 function probabilityOf(answer: any): number {
 	if (typeof answer?.probability === "number") return answer.probability;
+	if (typeof answer?.noul === "number") return answer.noul;
 	if (typeof answer?.p === "number") return answer.p;
 	if (typeof answer?.answer === "number") return answer.answer;
 	if (typeof answer?.value === "number") return answer.value;
@@ -217,16 +221,16 @@ async function routeSkills(event: BeforeAgentStartEvent, ctx: ExtensionContextLi
 		return;
 	}
 
-	const mod = loadTypeSafe();
+	const mod = await loadTypeSafe();
 	if (!mod || !mod.authState().usable) {
-		updateAuthStatus(ctx, true);
+		await updateAuthStatus(ctx, true);
 		fallbackSkills(event, originalSkills);
 		updateStatus(ctx);
 		return;
 	}
 
 	const prompt = event.prompt ?? "";
-	const candidates = candidateSkills(originalSkills, prompt);
+	const candidates = candidateSkills(originalSkills);
 	if (!candidates.length || config.maxSkillsPerTurn === 0) {
 		lastSelected = [];
 		lastBehaviour = "skills hidden; no candidates";
@@ -250,7 +254,7 @@ async function routeSkills(event: BeforeAgentStartEvent, ctx: ExtensionContextLi
 		}, { timeoutMs: 5_000 });
 
 		if (!answer.ok) {
-			updateAuthStatus(ctx, true);
+			await updateAuthStatus(ctx, true);
 			fallbackSkills(event, originalSkills);
 			updateStatus(ctx);
 			return;
@@ -264,10 +268,10 @@ async function routeSkills(event: BeforeAgentStartEvent, ctx: ExtensionContextLi
 		options.skills = lastSelected;
 		lastBehaviour = lastSelected.length ? "routed skills only" : "skills hidden; Jev selected none";
 	} catch (error) {
-		updateAuthStatus(ctx, true);
+		await updateAuthStatus(ctx, true);
 		fallbackSkills(event, originalSkills);
 		const message = error instanceof Error ? error.message : String(error);
-		if (ctx.hasUI) ctx.ui.notify(`Skill Router: Jev routing failed; using ${config.fallback} fallback. ${message}`, "warning");
+		if (ctx.hasUI) ctx.ui.notify(`Skill Router: Jev routing failed; using ${config.fallback} fallback. Fix: run /typesafe status to check authentication and budget, then /skill-router status. ${message}`, "warning");
 	} finally {
 		updateStatus(ctx);
 	}
@@ -283,12 +287,12 @@ function selectedText(): string {
 	return lastSelected.map((skill) => `- ${skill.name}: ${skill.description ?? ""}`).join("\n");
 }
 
-function setFromArgs(pi: ExtensionAPI, args: string, ctx: ExtensionContextLike): boolean {
+async function setFromArgs(pi: ExtensionAPI, args: string, ctx: ExtensionContextLike): Promise<boolean> {
 	const parts = args.trim().split(/\s+/).filter(Boolean);
 	if (parts.length === 0) return false;
 	const [command, value] = parts;
 	if (command === "status") {
-		updateAuthStatus(ctx, false);
+		await updateAuthStatus(ctx, false);
 		ctx.ui.notify(statusText(), lastAuthLevel === "error" ? "warning" : "info");
 		return true;
 	}
@@ -407,10 +411,10 @@ async function openSettings(pi: ExtensionAPI, ctx: ExtensionContextLike) {
 }
 
 export default function skillRouter(pi: ExtensionAPI) {
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", async (_event, ctx) => {
 		warnedThisSession = false;
-		restoreFromBranch(ctx);
-		updateAuthStatus(ctx, true);
+		await restoreFromBranch(ctx);
+		await updateAuthStatus(ctx, true);
 		updateStatus(ctx);
 	});
 	pi.on("session_tree", (_event, ctx) => restoreFromBranch(ctx));
@@ -419,7 +423,7 @@ export default function skillRouter(pi: ExtensionAPI) {
 	pi.registerCommand("skill-router", {
 		description: "Route visible skills with pi-typesafe/Jev",
 		handler: async (args, ctx) => {
-			if (setFromArgs(pi, args, ctx)) return;
+			if (await setFromArgs(pi, args, ctx)) return;
 			await openSettings(pi, ctx);
 		},
 	});
