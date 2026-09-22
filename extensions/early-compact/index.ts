@@ -280,7 +280,7 @@ export default function earlyCompact(pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => restoreFromBranch(ctx));
 	pi.on("session_tree", (_event, ctx) => restoreFromBranch(ctx));
 	pi.on("model_select", (_event, ctx) => updateStatus(ctx));
-	pi.on("turn_end", (_event, ctx) => maybeTrigger(ctx));
+	pi.on("agent_settled", (_event, ctx) => maybeTrigger(ctx));
 
 	pi.registerCommand("early-compact", {
 		description: "Configure absolute-threshold native compaction",

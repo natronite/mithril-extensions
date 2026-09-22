@@ -19,4 +19,4 @@ Usage:
 - `/early-compact custom 150000` sets a custom absolute ceiling.
 - `/early-compact status` prints the effective threshold for the current model.
 
-The extension calls `ctx.compact()` and never replaces the host compaction strategy. On Atomic this preserves Verbatim Compaction; only the trigger timing changes.
+The extension checks the threshold after `agent_settled`, so compaction waits until Pi has finished retries, continuations, and other run-settling work. It calls `ctx.compact()` and never replaces the host compaction strategy. On Atomic this preserves Verbatim Compaction; only the trigger timing changes.
