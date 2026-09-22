@@ -5,16 +5,19 @@
   "license": "MIT",
   "keywords": ["pi-package", "atomic-package", "omp-package", "omp-plugin", "omp-extension", "oh-my-pi", "extensions", "compaction"],
   "pi": {
-    "extensions": ["./extensions/early-compact/index.ts"]
+    "extensions": ["./extensions/early-compact/index.ts", "./extensions/skill-router/index.ts"]
   },
   "atomic": {
-    "extensions": ["./extensions/early-compact/index.ts"]
+    "extensions": ["./extensions/early-compact/index.ts", "./extensions/skill-router/index.ts"]
   },
   "omp": {
-    "extensions": ["./extensions/early-compact/index.ts"]
+    "extensions": ["./extensions/early-compact/index.ts", "./extensions/skill-router/index.ts"]
   },
   "scripts": {
     "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "pi-typesafe": "^0.1.0"
   },
   "devDependencies": {
     "@types/node": "^24.5.2",
