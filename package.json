@@ -1,0 +1,36 @@
+{
+  "name": "mithril-extensions",
+  "version": "0.1.0",
+  "description": "Portable extensions for Pi, OMP, and Atomic.",
+  "license": "MIT",
+  "keywords": ["pi-package", "atomic-package", "extensions", "compaction"],
+  "pi": {
+    "extensions": ["./extensions/early-compact/index.ts"]
+  },
+  "atomic": {
+    "extensions": ["./extensions/early-compact/index.ts"]
+  },
+  "scripts": {
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.5.2",
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "@bastani/atomic": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-tui": {
+      "optional": true
+    },
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "@bastani/atomic": {
+      "optional": true
+    }
+  }
+}
