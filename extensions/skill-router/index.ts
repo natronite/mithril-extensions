@@ -55,7 +55,10 @@ type SettingItem = {
 };
 
 type TypeSafeModule = {
-	ask: (judge: unknown, request: unknown, options?: { timeoutMs?: number }) => Promise<any>;
+	evaluateAll: (judge: unknown, request: unknown, options?: { signal?: AbortSignal }) => Promise<{
+		ok: boolean;
+		answers: Record<string, unknown>;
+	}>;
 	createTypeSafe: (options?: Record<string, unknown>) => unknown;
 	noul: (instructions: string, criteria?: unknown) => unknown;
 	authState: () => { usable: boolean; keyName?: string; verified?: boolean; lastFailure?: { message?: string } };
@@ -71,7 +74,7 @@ const DEFAULT_CONFIG: SkillRouterConfig = {
 
 const STATE_TYPE = "skill-router-config";
 const STATUS_ID = "skill-router";
-const MAX_CANDIDATES = 32;
+const ROUTING_TIMEOUT_MS = 5_000;
 
 let config: SkillRouterConfig = { ...DEFAULT_CONFIG };
 let lastSkills: SkillLike[] = [];
@@ -88,7 +91,7 @@ async function loadTypeSafe(): Promise<TypeSafeModule | undefined> {
 	if (!typesafeModulePromise) {
 		typesafeModulePromise = importEsm("pi-typesafe")
 			.then((mod: Partial<TypeSafeModule>) => {
-				if (!mod.ask || !mod.createTypeSafe || !mod.noul || !mod.authState || !mod.describeAuth) {
+				if (!mod.evaluateAll || !mod.createTypeSafe || !mod.noul || !mod.authState || !mod.describeAuth) {
 					typesafeLoadFailure = "pi-typesafe loaded, but its API is not compatible with Skill Router";
 					return undefined;
 				}
@@ -195,10 +198,6 @@ function fallbackSkills(event: BeforeAgentStartEvent, originalSkills: SkillLike[
 	}
 }
 
-function candidateSkills(skills: SkillLike[]): SkillLike[] {
-	return skills.slice(0, MAX_CANDIDATES);
-}
-
 function probabilityOf(answer: any): number {
 	if (typeof answer?.probability === "number") return answer.probability;
 	if (typeof answer?.noul === "number") return answer.noul;
@@ -206,6 +205,22 @@ function probabilityOf(answer: any): number {
 	if (typeof answer?.answer === "number") return answer.answer;
 	if (typeof answer?.value === "number") return answer.value;
 	return 0;
+}
+
+async function evaluateWithDeadline(mod: TypeSafeModule, client: unknown, request: unknown) {
+	const controller = new AbortController();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const deadline = new Promise<never>((_resolve, reject) => {
+		timer = setTimeout(() => {
+			reject(new Error("TypeSafe routing timed out."));
+			controller.abort();
+		}, ROUTING_TIMEOUT_MS);
+	});
+	try {
+		return await Promise.race([mod.evaluateAll(client, request, { signal: controller.signal }), deadline]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 async function routeSkills(event: BeforeAgentStartEvent, ctx: ExtensionContextLike) {
@@ -230,7 +245,7 @@ async function routeSkills(event: BeforeAgentStartEvent, ctx: ExtensionContextLi
 	}
 
 	const prompt = event.prompt ?? "";
-	const candidates = candidateSkills(originalSkills);
+	const candidates = originalSkills.filter((skill) => !skill.disableModelInvocation);
 	if (!candidates.length || config.maxSkillsPerTurn === 0) {
 		lastSelected = [];
 		lastBehaviour = "skills hidden; no candidates";
@@ -245,13 +260,13 @@ async function routeSkills(event: BeforeAgentStartEvent, ctx: ExtensionContextLi
 		for (const [index, skill] of candidates.entries()) {
 			questions[`skill_${index}`] = mod.noul(`Should the agent use the skill named ${JSON.stringify(skill.name)} for this user turn? Criteria for true: the user's request would benefit from this skill's instructions or workflow. Criteria for false: the skill is unrelated, merely adjacent, or unnecessary.`);
 		}
-		const answer = await mod.ask(typesafeClient, {
+		const answer = await evaluateWithDeadline(mod, typesafeClient, {
 			state: {
 				userTurn: prompt,
 				skills: candidates.map((skill, index) => ({ id: `skill_${index}`, name: skill.name, description: skill.description ?? "" })),
 			},
 			questions,
-		}, { timeoutMs: 5_000 });
+		});
 
 		if (!answer.ok) {
 			await updateAuthStatus(ctx, true);

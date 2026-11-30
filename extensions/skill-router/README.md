@@ -1,6 +1,6 @@
 # Skill Router
 
-Skill Router keeps normal Agent Skills installed, but hides them from the model prompt by default. Before each turn it asks Jev, through `pi-typesafe`, which skills are relevant, then exposes only those skills to the host prompt builder.
+Skill Router keeps normal Agent Skills installed, but hides them from the model prompt by default. Before each turn it asks Jev, through `pi-typesafe`, which automatically invocable skills are relevant. If the questions exceed the per-request limit, it scores them in parallel batches and ranks the results together.
 
 Default behaviour:
 
@@ -13,7 +13,7 @@ Default behaviour:
 }
 ```
 
-If `pi-typesafe` is missing, unauthenticated, over budget, or Jev fails, Skill Router fails open by restoring normal skill discovery. It warns once per session when TypeSafe is unavailable.
+If `pi-typesafe` is missing, unauthenticated, over budget, or any batch fails, Skill Router falls back to normal skill discovery by default rather than ranking partial results. It warns once per session when TypeSafe is unavailable.
 
 ## Commands
 
